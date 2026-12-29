@@ -1,0 +1,72 @@
+# Builds rx_msgs + rx_ros and runs pytest. Required status check for main.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_call:
+
+jobs:
+  unit_tests:
+    name: unit_tests
+    runs-on: ubuntu-24.04
+    container:
+      image: osrf/ros:jazzy-desktop
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Require GH_PAT for private Rx_API dependency
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "$GH_PAT" ]; then
+            echo "::error::GH_PAT secret is required to clone private Rx_api_python_internal (and its Rx_Pro submodule)."
+            exit 1
+          fi
+
+      - name: Checkout Rx_ros into a colcon workspace
+        uses: actions/checkout@v5
+        with:
+          path: ros_ws/src/Rx_ros
+
+      - name: Checkout Rx_API (with Rx_Pro submodule)
+        uses: actions/checkout@v5
+        with:
+          repository: SenseGlove/Rx_api_python_internal
+          submodules: recursive
+          token: ${{ secrets.GH_PAT }}
+          path: rx_api_python_internal
+
+      - name: Cache pip packages
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pip
+          key: pip-${{ runner.os }}-${{ hashFiles('ros_ws/src/Rx_ros/requirements.txt') }}
+
+      - name: Install Python dependencies
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          apt-get update -qq && apt-get install -y -qq python3-venv
+          python3 -m venv --system-site-packages venv
+          source venv/bin/activate
+          python -m pip install --upgrade pip
+          pip install -e rx_api_python_internal
+          pip install -r ros_ws/src/Rx_ros/requirements.txt
+          pip install pytest
+
+      - name: colcon build (rx_msgs, rx_ros)
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source venv/bin/activate
+          cd ros_ws
+          colcon build --symlink-install
+
+      - name: Run unit tests
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source venv/bin/activate
+          source ros_ws/install/setup.bash
+          cd ros_ws/src/Rx_ros
+          python -m pytest rx_ros/tests -v --tb=short

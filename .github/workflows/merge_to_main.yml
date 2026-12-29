@@ -1,0 +1,74 @@
+# Manually merges a branch into main: opens/reuses a PR, waits for ci.yml,
+# then squash-merges.
+
+name: merge_to_main
+
+on:
+  workflow_dispatch:
+    inputs:
+      enable_auto_merge:
+        description: "Enable auto-merge"
+        type: boolean
+        default: true
+
+jobs:
+  merge-to-main:
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Open PR (if needed) and enable auto-merge
+        env:
+          GH_TOKEN: ${{ secrets.MERGE_AND_RELEASE_PAT }}
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          git fetch origin "+refs/heads/main:refs/remotes/origin/main"
+
+          read AHEAD BEHIND <<< "$(git rev-list --left-right --count "HEAD...origin/main")"
+
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "::error::Branch '$BRANCH' has no commits ahead of main. Nothing to merge."
+            exit 1
+          fi
+
+          if [ "$BEHIND" -gt 0 ]; then
+            echo "::warning::Branch '$BRANCH' is $BEHIND commit(s) behind main. main's branch protection requires being up to date, so auto-merge will stay pending until you update it. Opening/updating the PR and arming auto-merge anyway -- it will complete by itself once the branch is updated."
+            echo "Update with:"
+            echo "  git fetch origin main"
+            echo "  git merge origin/main   # or: git rebase origin/main"
+            echo "  git push"
+            echo "(or click 'Update branch' on the PR once it's open)"
+          fi
+
+          # Local merge check (no push) -- catches real conflicts early.
+          git config user.name "merge-dry-run"
+          git config user.email "merge-dry-run@localhost"
+          if git merge --no-commit --no-ff origin/main > /tmp/merge-check.log 2>&1; then
+            echo "✓ '$BRANCH' merges into main cleanly (no conflicts)."
+          else
+            echo "::error::'$BRANCH' conflicts with main and cannot be merged as-is:"
+            git diff --name-only --diff-filter=U | sed 's/^/  /'
+            git merge --abort
+            echo "Resolve with: git merge origin/main   (fix conflicts, commit, push), then re-run."
+            exit 1
+          fi
+          git merge --abort 2> /dev/null || git reset --hard HEAD
+
+          TITLE="Auto-merge: $BRANCH into main"
+          BODY=$(printf "## Changes\n\n%s" "$(git log origin/main..HEAD --oneline | sed 's/^/- /')")
+
+          PR_NUMBER=$(gh pr list --head "$BRANCH" --base main --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUMBER" ]; then
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY"
+            PR_NUMBER=$(gh pr list --head "$BRANCH" --base main --json number --jq '.[0].number // empty')
+          fi
+
+          if [ "${{ inputs.enable_auto_merge }}" = "false" ]; then
+            echo "::notice::PR #$PR_NUMBER opened/updated, ci.yml will run on it, but auto-merge was NOT enabled (enable_auto_merge=false)."
+            echo "Re-run this workflow with enable_auto_merge checked, or merge the PR normally once you're happy."
+          else
+            gh pr merge "$PR_NUMBER" --squash --auto --subject "$TITLE" --body "$BODY"
+          fi

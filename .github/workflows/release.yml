@@ -1,0 +1,84 @@
+# Runs ci.yml, then tags and creates a GitHub Release from docs/RELEASE.md.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to tag and release, e.g. v1.0.0"
+        required: true
+
+jobs:
+  check_version:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Reject bad or already-used version
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          if [[ ! "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like v1.2.3, got: $VERSION"
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/$VERSION" > /dev/null; then
+            echo "::error::Tag $VERSION already exists. Use a new version number."
+            exit 1
+          fi
+
+  test:
+    needs: [check_version]
+    if: always() && (github.event_name == 'push' || needs.check_version.result == 'success')
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+
+  tag:
+    if: github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Create and push tag
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "$VERSION"
+          git push origin "$VERSION"
+
+  release:
+    if: always() && needs.test.result == 'success' && (needs.tag.result == 'success' || needs.tag.result == 'skipped')
+    needs: [test, tag]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.inputs.version || github.ref_name }}
+
+      - name: Extract release notes from docs/RELEASE.md
+        id: notes
+        run: |
+          VERSION="${{ github.event.inputs.version || github.ref_name }}"
+          python3 - "$VERSION" <<'EOF'
+          import re, sys, pathlib
+          version = sys.argv[1]
+          text = pathlib.Path("docs/RELEASE.md").read_text()
+          pattern = rf"^##\s+{re.escape(version)}\s*$(.*?)(?=^##\s+v\d+\.\d+\.\d+|\Z)"
+          match = re.search(pattern, text, re.MULTILINE | re.DOTALL)
+          if not match:
+              print(f"::error::No '## {version}' section found in docs/RELEASE.md")
+              sys.exit(1)
+          notes = match.group(1).strip()
+          pathlib.Path("release_notes.md").write_text(notes + "\n")
+          EOF
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.version || github.ref_name }}
+          name: ${{ github.event.inputs.version || github.ref_name }}
+          body_path: release_notes.md
