@@ -1,6 +1,6 @@
 # Initial Setup
 
-![R1-Link](images/R1_link.jpg)
+![R2-Connection](images/R2_connection.png)
 
 > [!NOTE]
 > **Windows?** See [WSL setup](setup-wsl.md) to set up WSL2 first.

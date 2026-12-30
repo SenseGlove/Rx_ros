@@ -1,7 +1,7 @@
 """Guards against running rx_ros against an Rx_API package version it hasn't been validated against."""
 from .testing import get_installed_rx_api_version
 
-SUPPORTED_RX_API_VERSION = "0.9.0"
+SUPPORTED_RX_API_VERSION = "1.0.0"
 
 
 def test_installed_rx_api_version_matches_pin():
